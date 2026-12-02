@@ -1,0 +1,81 @@
+from datetime import datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Integer,
+    JSON,
+    String,
+    Text,
+    Uuid,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+from app.db.types import UTCDateTime, utc_now
+
+
+class InterviewSession(Base):
+    __tablename__ = "interview_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "difficulty IN ('beginner', 'intermediate', 'advanced')",
+            name="ck_interview_sessions_difficulty",
+        ),
+        CheckConstraint(
+            "question_count IN (5, 10, 15)",
+            name="ck_interview_sessions_question_count",
+        ),
+        CheckConstraint(
+            "status IN ('created', 'in_progress', 'completed')",
+            name="ck_interview_sessions_status",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    topics: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    custom_topic: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    difficulty: Mapped[str] = mapped_column(String(20), nullable=False)
+    question_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="created")
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    questions: Mapped[list["InterviewQuestion"]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="InterviewQuestion.question_order",
+        passive_deletes=True,
+    )
+
+
+class InterviewQuestion(Base):
+    __tablename__ = "interview_questions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'asked', 'answered', 'skipped')",
+            name="ck_interview_questions_status",
+        ),
+        CheckConstraint("question_order > 0", name="ck_interview_questions_order"),
+        UniqueConstraint(
+            "session_id",
+            "question_order",
+            name="uq_interview_questions_session_order",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    session_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    topic: Mapped[str] = mapped_column(String(80), nullable=False)
+    question_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    session: Mapped[InterviewSession] = relationship(back_populates="questions")
