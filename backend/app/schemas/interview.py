@@ -2,7 +2,13 @@ from datetime import datetime
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 TopicId = Literal[
     "java",
@@ -76,6 +82,57 @@ class InterviewQuestionResponse(BaseModel):
     topic: str
     question_order: int
     status: QuestionStatus
+    answer: "InterviewAnswerResponse | None" = None
+
+
+class InterviewAnswerResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    question_id: UUID
+    transcript: str
+    submitted_at: datetime
+
+
+class InterviewProgressResponse(BaseModel):
+    total_question_count: int
+    answered_count: int
+    skipped_count: int
+    remaining_pending_count: int
+
+
+class AnswerSubmissionRequest(BaseModel):
+    question_id: UUID
+    transcript: str
+
+    @field_validator("transcript")
+    @classmethod
+    def reject_empty_transcript(cls, transcript: str) -> str:
+        if not transcript.strip():
+            raise ValueError("transcript must not be empty.")
+        return transcript
+
+
+class SkipQuestionRequest(BaseModel):
+    question_id: UUID
+
+
+class AnswerSubmissionResponse(BaseModel):
+    answer: InterviewAnswerResponse
+    next_question: InterviewQuestionResponse | None
+    progress: InterviewProgressResponse
+
+
+class SkipQuestionResponse(BaseModel):
+    next_question: InterviewQuestionResponse | None
+    progress: InterviewProgressResponse
+
+
+class InterviewEndResponse(BaseModel):
+    session_id: UUID
+    status: SessionStatus
+    ended_at: datetime
+    progress: InterviewProgressResponse
 
 
 class InterviewStartResponse(BaseModel):
@@ -93,3 +150,4 @@ class InterviewSessionResponse(BaseModel):
     started_at: datetime | None
     ended_at: datetime | None
     questions: list[InterviewQuestionResponse]
+    progress: InterviewProgressResponse

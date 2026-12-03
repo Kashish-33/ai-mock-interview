@@ -1,3 +1,3 @@
-from app.models.interview import InterviewQuestion, InterviewSession
+from app.models.interview import InterviewAnswer, InterviewQuestion, InterviewSession
 
-__all__ = ["InterviewQuestion", "InterviewSession"]
+__all__ = ["InterviewAnswer", "InterviewQuestion", "InterviewSession"]

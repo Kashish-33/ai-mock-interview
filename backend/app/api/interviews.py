@@ -2,19 +2,25 @@ import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from app.db.session import get_db
 from app.db.types import utc_now
-from app.models.interview import InterviewQuestion, InterviewSession
+from app.models.interview import InterviewAnswer, InterviewQuestion, InterviewSession
 from app.schemas.interview import (
+    AnswerSubmissionRequest,
+    AnswerSubmissionResponse,
     InterviewConfigurationResponse,
+    InterviewEndResponse,
+    InterviewProgressResponse,
     InterviewQuestionResponse,
     InterviewSessionResponse,
     InterviewStartRequest,
     InterviewStartResponse,
+    SkipQuestionRequest,
+    SkipQuestionResponse,
 )
 from app.services.mock_question_provider import MockQuestionProvider
 from app.services.question_provider import QuestionProvider, QuestionProviderError
@@ -25,6 +31,93 @@ router = APIRouter(prefix="/interviews", tags=["interviews"])
 
 def get_question_provider() -> QuestionProvider:
     return MockQuestionProvider()
+
+
+def _get_progress(db: Session, session_id: UUID) -> InterviewProgressResponse:
+    counts = db.execute(
+        select(InterviewQuestion.status, func.count(InterviewQuestion.id))
+        .where(InterviewQuestion.session_id == session_id)
+        .group_by(InterviewQuestion.status)
+    ).all()
+    counts_by_status = dict(counts)
+    return InterviewProgressResponse(
+        total_question_count=sum(counts_by_status.values()),
+        answered_count=counts_by_status.get("answered", 0),
+        skipped_count=counts_by_status.get("skipped", 0),
+        remaining_pending_count=counts_by_status.get("pending", 0),
+    )
+
+
+def _get_in_progress_session(db: Session, session_id: UUID) -> InterviewSession:
+    interview_session = db.scalar(
+        select(InterviewSession)
+        .where(InterviewSession.id == session_id)
+        .with_for_update()
+    )
+    if interview_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview session not found.",
+        )
+    if interview_session.status != "in_progress":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Interview session is not in progress.",
+        )
+    return interview_session
+
+
+def _get_current_question(
+    db: Session, session_id: UUID, question_id: UUID
+) -> InterviewQuestion:
+    question = db.scalar(
+        select(InterviewQuestion)
+        .where(
+            InterviewQuestion.id == question_id,
+            InterviewQuestion.session_id == session_id,
+        )
+        .with_for_update()
+    )
+    if question is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview question not found in this session.",
+        )
+    if question.status != "asked":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only the currently asked question can be changed.",
+        )
+    return question
+
+
+def _advance_to_next_question(
+    db: Session, session_id: UUID, current_order: int
+) -> InterviewQuestion | None:
+    next_question = db.scalar(
+        select(InterviewQuestion)
+        .where(
+            InterviewQuestion.session_id == session_id,
+            InterviewQuestion.status == "pending",
+            InterviewQuestion.question_order > current_order,
+        )
+        .order_by(InterviewQuestion.question_order)
+        .limit(1)
+        .with_for_update()
+    )
+    if next_question is not None:
+        next_question.status = "asked"
+    return next_question
+
+
+def _database_error_response(
+    error: SQLAlchemyError, message: str
+) -> HTTPException:
+    logger.exception(message)
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=message,
+    )
 
 
 @router.post(
@@ -98,6 +191,146 @@ def start_interview(
     )
 
 
+@router.post(
+    "/{session_id}/answers",
+    response_model=AnswerSubmissionResponse,
+)
+def submit_answer(
+    session_id: UUID,
+    request: AnswerSubmissionRequest,
+    db: Session = Depends(get_db),
+) -> AnswerSubmissionResponse:
+    try:
+        with db.begin():
+            _get_in_progress_session(db, session_id)
+            question = _get_current_question(db, session_id, request.question_id)
+            answer = InterviewAnswer(
+                question_id=question.id,
+                transcript=request.transcript,
+                submitted_at=utc_now(),
+            )
+            db.add(answer)
+            question.status = "answered"
+            next_question = _advance_to_next_question(
+                db, session_id, question.question_order
+            )
+            db.flush()
+            response = AnswerSubmissionResponse(
+                answer=answer,
+                next_question=(
+                    InterviewQuestionResponse.model_validate(next_question)
+                    if next_question is not None
+                    else None
+                ),
+                progress=_get_progress(db, session_id),
+            )
+    except HTTPException:
+        raise
+    except IntegrityError as error:
+        message = str(error.orig).lower()
+        if (
+            "uq_interview_answers_question_id" in message
+            or "interview_answers.question_id" in message
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An answer has already been submitted for this question.",
+            ) from error
+        raise _database_error_response(
+            error, "The answer could not be saved."
+        ) from error
+    except SQLAlchemyError as error:
+        raise _database_error_response(
+            error, "The answer could not be saved."
+        ) from error
+
+    return response
+
+
+@router.post(
+    "/{session_id}/skip",
+    response_model=SkipQuestionResponse,
+)
+def skip_question(
+    session_id: UUID,
+    request: SkipQuestionRequest,
+    db: Session = Depends(get_db),
+) -> SkipQuestionResponse:
+    try:
+        with db.begin():
+            _get_in_progress_session(db, session_id)
+            question = _get_current_question(db, session_id, request.question_id)
+            question.status = "skipped"
+            next_question = _advance_to_next_question(
+                db, session_id, question.question_order
+            )
+            db.flush()
+            response = SkipQuestionResponse(
+                next_question=(
+                    InterviewQuestionResponse.model_validate(next_question)
+                    if next_question is not None
+                    else None
+                ),
+                progress=_get_progress(db, session_id),
+            )
+    except HTTPException:
+        raise
+    except SQLAlchemyError as error:
+        raise _database_error_response(
+            error, "The question could not be skipped."
+        ) from error
+
+    return response
+
+
+@router.post(
+    "/{session_id}/end",
+    response_model=InterviewEndResponse,
+)
+def end_interview(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+) -> InterviewEndResponse:
+    try:
+        with db.begin():
+            interview_session = db.scalar(
+                select(InterviewSession)
+                .where(InterviewSession.id == session_id)
+                .with_for_update()
+            )
+            if interview_session is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Interview session not found.",
+                )
+            if interview_session.status != "completed":
+                interview_session.status = "completed"
+                interview_session.ended_at = utc_now()
+                db.execute(
+                    update(InterviewQuestion)
+                    .where(
+                        InterviewQuestion.session_id == session_id,
+                        InterviewQuestion.status.in_(("pending", "asked")),
+                    )
+                    .values(status="skipped")
+                )
+                db.flush()
+            response = InterviewEndResponse(
+                session_id=interview_session.id,
+                status=interview_session.status,
+                ended_at=interview_session.ended_at,
+                progress=_get_progress(db, session_id),
+            )
+    except HTTPException:
+        raise
+    except SQLAlchemyError as error:
+        raise _database_error_response(
+            error, "The interview could not be ended."
+        ) from error
+
+    return response
+
+
 @router.get(
     "/{session_id}",
     response_model=InterviewSessionResponse,
@@ -108,7 +341,11 @@ def get_interview(
 ) -> InterviewSessionResponse:
     statement = (
         select(InterviewSession)
-        .options(selectinload(InterviewSession.questions))
+        .options(
+            selectinload(InterviewSession.questions).selectinload(
+                InterviewQuestion.answer
+            )
+        )
         .where(InterviewSession.id == session_id)
     )
     session = db.scalar(statement)
@@ -135,4 +372,5 @@ def get_interview(
             InterviewQuestionResponse.model_validate(question)
             for question in sorted(session.questions, key=lambda item: item.question_order)
         ],
+        progress=_get_progress(db, session.id),
     )
