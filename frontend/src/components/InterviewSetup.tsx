@@ -12,12 +12,16 @@ import {
 
 interface InterviewSetupProps {
   configuration: InterviewConfiguration;
+  errorMessage: string;
+  isStarting: boolean;
   onConfigurationChange: (configuration: InterviewConfiguration) => void;
-  onStart: (configuration: InterviewConfiguration) => void;
+  onStart: (configuration: InterviewConfiguration) => Promise<void>;
 }
 
 export default function InterviewSetup({
   configuration,
+  errorMessage,
+  isStarting,
   onConfigurationChange,
   onStart,
 }: InterviewSetupProps) {
@@ -277,9 +281,9 @@ export default function InterviewSetup({
               </div>
             </dl>
 
-            {validationMessage && (
+            {(validationMessage || errorMessage) && (
               <p className="mt-5 text-sm text-rose-700" role="alert">
-                {validationMessage}
+                {validationMessage || errorMessage}
               </p>
             )}
             {!validationMessage && selectedTopics.length === 0 && (
@@ -289,10 +293,12 @@ export default function InterviewSetup({
             )}
 
             <button
-              className="mt-6 w-full rounded-xl bg-teal-800 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-teal-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800"
+              aria-busy={isStarting}
+              className="mt-6 w-full rounded-xl bg-teal-800 px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-teal-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-800 disabled:cursor-wait disabled:opacity-60"
+              disabled={isStarting}
               type="submit"
             >
-              Start interview
+              {isStarting ? "Starting interview…" : "Start interview"}
             </button>
             <p className="mt-3 text-center text-xs leading-5 text-slate-500">
               Your choices are saved in this session.
