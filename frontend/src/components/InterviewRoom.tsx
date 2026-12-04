@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   endInterview,
+  generateInterviewReport,
+  getInterviewReport,
   skipQuestion,
   submitAnswer,
+  InterviewApiError,
   type InterviewProgress,
   type InterviewQuestion,
+  type InterviewReport,
   type InterviewSession,
 } from "../api";
 import { useSpeechLab } from "../useSpeechLab";
+import InterviewReportView from "./InterviewReportView";
 
 interface InterviewRoomProps {
   initialError: string;
@@ -50,6 +55,7 @@ export default function InterviewRoom({
   const [typedAnswer, setTypedAnswer] = useState("");
   const [error, setError] = useState(initialError);
   const [isRequesting, setIsRequesting] = useState(false);
+  const [report, setReport] = useState<InterviewReport | null>(null);
   const requestInProgress = useRef(false);
   const currentQuestion = session.questions.find(
     (question) => question.status === "asked",
@@ -59,6 +65,17 @@ export default function InterviewRoom({
   const answer = typedAnswer.trim() || transcript;
   const isComplete = session.status === "completed";
   const canAdvance = Boolean(currentQuestion) && !isComplete;
+
+  async function loadOrGenerateReport() {
+    try {
+      setReport(await getInterviewReport(session.session_id));
+    } catch (reportError) {
+      if (!(reportError instanceof InterviewApiError) || reportError.status !== 404) {
+        throw reportError;
+      }
+      setReport(await generateInterviewReport(session.session_id));
+    }
+  }
 
   useEffect(() => {
     setTypedAnswer("");
@@ -171,6 +188,15 @@ export default function InterviewRoom({
           ? "Processing speech…"
           : "Ready when you are";
 
+  if (report) {
+    return (
+      <InterviewReportView
+        onBack={() => setReport(null)}
+        report={report}
+      />
+    );
+  }
+
   return (
     <main className="min-h-screen bg-stone-50 px-4 py-6 text-slate-900 sm:px-6 sm:py-10">
       <div className="mx-auto max-w-5xl">
@@ -265,6 +291,18 @@ export default function InterviewRoom({
             </p>
             <button
               className={`${primaryButtonClass} mt-6`}
+              disabled={isRequesting || session.progress.answered_count === 0}
+              onClick={() => void runRequest(loadOrGenerateReport)}
+              type="button"
+            >
+              {isRequesting
+                ? "Preparing report…"
+                : session.progress.answered_count === 0
+                  ? "No answered questions to report"
+                  : "View performance report"}
+            </button>
+            <button
+              className={`${buttonClass} ml-3 mt-6`}
               onClick={onStartNew}
               type="button"
             >

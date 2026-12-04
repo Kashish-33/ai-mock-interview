@@ -26,6 +26,36 @@ export interface InterviewProgress {
   remaining_pending_count: number;
 }
 
+export interface EvaluationScores {
+  technical_accuracy: number;
+  depth: number;
+  clarity: number;
+  relevance: number;
+  communication: number;
+}
+
+export interface QuestionReport {
+  question_id: string;
+  question_order: number;
+  topic: string;
+  question_text: string;
+  transcript: string;
+  scores: EvaluationScores;
+  feedback: string;
+  strengths: string[];
+  improvements: string[];
+}
+
+export interface InterviewReport {
+  session_id: string;
+  overall_score: number;
+  summary: string;
+  strengths: string[];
+  improvements: string[];
+  created_at: string;
+  questions: QuestionReport[];
+}
+
 export interface InterviewApiConfiguration {
   topics: InterviewConfiguration["topics"];
   custom_topic: string | null;
@@ -184,6 +214,23 @@ export function skipQuestion(
 export function endInterview(sessionId: string): Promise<InterviewEndResponse> {
   return request<InterviewEndResponse>(
     `/interviews/${encodeURIComponent(sessionId)}/end`,
+    { method: "POST" },
+  );
+}
+
+export function getInterviewReport(
+  sessionId: string,
+): Promise<InterviewReport> {
+  return request<InterviewReport>(
+    `/interviews/${encodeURIComponent(sessionId)}/report`,
+  );
+}
+
+export function generateInterviewReport(
+  sessionId: string,
+): Promise<InterviewReport> {
+  return request<InterviewReport>(
+    `/interviews/${encodeURIComponent(sessionId)}/evaluate`,
     { method: "POST" },
   );
 }

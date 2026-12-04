@@ -1,3 +1,15 @@
-from app.models.interview import InterviewAnswer, InterviewQuestion, InterviewSession
+from app.models.interview import (
+    InterviewAnswer,
+    InterviewQuestion,
+    InterviewReport,
+    InterviewSession,
+    QuestionEvaluation,
+)
 
-__all__ = ["InterviewAnswer", "InterviewQuestion", "InterviewSession"]
+__all__ = [
+    "InterviewAnswer",
+    "InterviewQuestion",
+    "InterviewReport",
+    "InterviewSession",
+    "QuestionEvaluation",
+]

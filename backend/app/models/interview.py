@@ -51,6 +51,12 @@ class InterviewSession(Base):
         order_by="InterviewQuestion.question_order",
         passive_deletes=True,
     )
+    report: Mapped["InterviewReport | None"] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
 
 
 class InterviewQuestion(Base):
@@ -85,6 +91,12 @@ class InterviewQuestion(Base):
         passive_deletes=True,
         uselist=False,
     )
+    evaluation: Mapped["QuestionEvaluation | None"] = relationship(
+        back_populates="question",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
 
 
 class InterviewAnswer(Base):
@@ -104,3 +116,70 @@ class InterviewAnswer(Base):
         UTCDateTime(), nullable=False, default=utc_now
     )
     question: Mapped[InterviewQuestion] = relationship(back_populates="answer")
+
+
+class QuestionEvaluation(Base):
+    __tablename__ = "question_evaluations"
+    __table_args__ = (
+        UniqueConstraint("question_id", name="uq_question_evaluations_question_id"),
+        CheckConstraint(
+            "technical_accuracy BETWEEN 0 AND 10",
+            name="ck_question_evaluations_technical_accuracy",
+        ),
+        CheckConstraint("depth BETWEEN 0 AND 10", name="ck_question_evaluations_depth"),
+        CheckConstraint(
+            "clarity BETWEEN 0 AND 10",
+            name="ck_question_evaluations_clarity",
+        ),
+        CheckConstraint(
+            "relevance BETWEEN 0 AND 10",
+            name="ck_question_evaluations_relevance",
+        ),
+        CheckConstraint(
+            "communication BETWEEN 0 AND 10",
+            name="ck_question_evaluations_communication",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    question_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("interview_questions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    technical_accuracy: Mapped[int] = mapped_column(Integer, nullable=False)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False)
+    clarity: Mapped[int] = mapped_column(Integer, nullable=False)
+    relevance: Mapped[int] = mapped_column(Integer, nullable=False)
+    communication: Mapped[int] = mapped_column(Integer, nullable=False)
+    feedback: Mapped[str] = mapped_column(Text, nullable=False)
+    strengths: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    improvements: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    question: Mapped[InterviewQuestion] = relationship(back_populates="evaluation")
+
+
+class InterviewReport(Base):
+    __tablename__ = "interview_reports"
+    __table_args__ = (
+        CheckConstraint(
+            "overall_score BETWEEN 0 AND 10",
+            name="ck_interview_reports_overall_score",
+        ),
+    )
+
+    session_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("interview_sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    overall_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, nullable=False)
+    strengths: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    improvements: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime(), nullable=False, default=utc_now
+    )
+    session: Mapped[InterviewSession] = relationship(back_populates="report")

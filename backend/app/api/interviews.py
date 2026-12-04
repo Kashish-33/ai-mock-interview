@@ -8,7 +8,19 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.db.session import get_db
 from app.db.types import utc_now
-from app.models.interview import InterviewAnswer, InterviewQuestion, InterviewSession
+from app.core.config import Settings, get_settings
+from app.models.interview import (
+    InterviewAnswer,
+    InterviewQuestion,
+    InterviewReport,
+    InterviewSession,
+    QuestionEvaluation,
+)
+from app.schemas.evaluation import (
+    EvaluationScores,
+    InterviewReportResponse,
+    QuestionReportResponse,
+)
 from app.schemas.interview import (
     AnswerSubmissionRequest,
     AnswerSubmissionResponse,
@@ -24,6 +36,11 @@ from app.schemas.interview import (
 )
 from app.services.mock_question_provider import MockQuestionProvider
 from app.services.question_provider import QuestionProvider, QuestionProviderError
+from app.services.evaluation_service import (
+    EvaluationError,
+    EvaluationInput,
+    GroqEvaluationService,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/interviews", tags=["interviews"])
@@ -31,6 +48,12 @@ router = APIRouter(prefix="/interviews", tags=["interviews"])
 
 def get_question_provider() -> QuestionProvider:
     return MockQuestionProvider()
+
+
+def get_evaluation_service(
+    settings: Settings = Depends(get_settings),
+) -> GroqEvaluationService:
+    return GroqEvaluationService(settings)
 
 
 def _get_progress(db: Session, session_id: UUID) -> InterviewProgressResponse:
@@ -329,6 +352,204 @@ def end_interview(
         ) from error
 
     return response
+
+
+def _report_response(
+    interview_session: InterviewSession,
+    report: InterviewReport,
+) -> InterviewReportResponse:
+    report_questions = [
+        QuestionReportResponse(
+            question_id=question.id,
+            question_order=question.question_order,
+            topic=question.topic,
+            question_text=question.question_text,
+            transcript=question.answer.transcript,
+            scores=EvaluationScores(
+                technical_accuracy=question.evaluation.technical_accuracy,
+                depth=question.evaluation.depth,
+                clarity=question.evaluation.clarity,
+                relevance=question.evaluation.relevance,
+                communication=question.evaluation.communication,
+            ),
+            feedback=question.evaluation.feedback,
+            strengths=question.evaluation.strengths,
+            improvements=question.evaluation.improvements,
+        )
+        for question in sorted(
+            interview_session.questions, key=lambda item: item.question_order
+        )
+        if (
+            question.status == "answered"
+            and question.answer is not None
+            and question.evaluation is not None
+        )
+    ]
+    return InterviewReportResponse(
+        session_id=interview_session.id,
+        overall_score=report.overall_score,
+        summary=report.summary,
+        strengths=report.strengths,
+        improvements=report.improvements,
+        created_at=report.created_at,
+        questions=report_questions,
+    )
+
+
+def _get_report_statement(session_id: UUID):
+    return (
+        select(InterviewSession)
+        .options(
+            selectinload(InterviewSession.report),
+            selectinload(InterviewSession.questions).selectinload(
+                InterviewQuestion.answer
+            ),
+            selectinload(InterviewSession.questions).selectinload(
+                InterviewQuestion.evaluation
+            ),
+        )
+        .where(InterviewSession.id == session_id)
+    )
+
+
+@router.post(
+    "/{session_id}/evaluate",
+    response_model=InterviewReportResponse,
+)
+def evaluate_interview(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+    evaluator: GroqEvaluationService = Depends(get_evaluation_service),
+) -> InterviewReportResponse:
+    interview_session = db.scalar(_get_report_statement(session_id))
+    if interview_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview session not found.",
+        )
+    if interview_session.report is not None:
+        return _report_response(interview_session, interview_session.report)
+    if interview_session.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Complete the interview before requesting a report.",
+        )
+
+    answered_questions = [
+        question
+        for question in interview_session.questions
+        if question.status == "answered" and question.answer is not None
+    ]
+    if not answered_questions:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="There are no answered questions to evaluate.",
+        )
+
+    evaluation_inputs = [
+        EvaluationInput(
+            question_id=str(question.id),
+            question_text=question.question_text,
+            transcript=question.answer.transcript,
+        )
+        for question in answered_questions
+    ]
+    answered_question_ids = {question.id for question in answered_questions}
+    db.rollback()
+    try:
+        generated = evaluator.evaluate(evaluation_inputs)
+    except EvaluationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
+
+    expected_question_ids = answered_question_ids
+    actual_question_ids = {
+        UUID(evaluation.question_id)
+        for evaluation in generated.question_evaluations
+    }
+    if (
+        actual_question_ids != expected_question_ids
+        or len(generated.question_evaluations) != len(expected_question_ids)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI evaluation returned an incomplete or mismatched report. No scores were saved.",
+        )
+
+    evaluations_by_question_id = {
+        UUID(evaluation.question_id): evaluation
+        for evaluation in generated.question_evaluations
+    }
+    report = InterviewReport(
+        session_id=session_id,
+        overall_score=generated.overall_score,
+        summary=generated.summary,
+        strengths=generated.strengths,
+        improvements=generated.improvements,
+    )
+    try:
+        with db.begin():
+            db.add(report)
+            for question_id in answered_question_ids:
+                evaluation = evaluations_by_question_id[question_id]
+                db.add(
+                    QuestionEvaluation(
+                        question_id=question_id,
+                        technical_accuracy=evaluation.scores.technical_accuracy,
+                        depth=evaluation.scores.depth,
+                        clarity=evaluation.scores.clarity,
+                        relevance=evaluation.scores.relevance,
+                        communication=evaluation.scores.communication,
+                        feedback=evaluation.feedback,
+                        strengths=evaluation.strengths,
+                        improvements=evaluation.improvements,
+                    )
+                )
+            db.flush()
+    except IntegrityError as error:
+        db.rollback()
+        persisted_session = db.scalar(_get_report_statement(session_id))
+        if persisted_session is not None and persisted_session.report is not None:
+            return _report_response(persisted_session, persisted_session.report)
+        raise _database_error_response(
+            error, "The evaluation report could not be saved."
+        ) from error
+    except SQLAlchemyError as error:
+        raise _database_error_response(
+            error, "The evaluation report could not be saved."
+        ) from error
+
+    persisted_session = db.scalar(_get_report_statement(session_id))
+    if persisted_session is None or persisted_session.report is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The evaluation report could not be retrieved after saving.",
+        )
+    return _report_response(persisted_session, persisted_session.report)
+
+
+@router.get(
+    "/{session_id}/report",
+    response_model=InterviewReportResponse,
+)
+def get_interview_report(
+    session_id: UUID,
+    db: Session = Depends(get_db),
+) -> InterviewReportResponse:
+    interview_session = db.scalar(_get_report_statement(session_id))
+    if interview_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview session not found.",
+        )
+    if interview_session.report is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Interview report has not been generated.",
+        )
+    return _report_response(interview_session, interview_session.report)
 
 
 @router.get(

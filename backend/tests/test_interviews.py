@@ -353,15 +353,21 @@ def test_answer_database_failure_rolls_back_question_transition(
 
 
 @pytest.mark.parametrize(
-    ("difficulty", "guidance"),
+    ("difficulty", "first_question"),
     [
-        ("beginner", "define key terms"),
-        ("intermediate", "compare viable approaches"),
-        ("advanced", "evaluate edge cases"),
+        ("beginner", "What role does the JVM play when it runs a Java program?"),
+        (
+            "intermediate",
+            "Given `int x = 5; System.out.println(x++ + ++x);`, what does Java print and why?",
+        ),
+        (
+            "advanced",
+            "Why does declaring a Java field `volatile` not make `count++` an atomic operation?",
+        ),
     ],
 )
-def test_mock_provider_supports_all_topics_and_difficulties(
-    difficulty: str, guidance: str
+def test_mock_provider_supports_all_topics_and_difficulty_levels(
+    difficulty: str, first_question: str
 ) -> None:
     topics = list(TOPIC_LABELS)
     configuration = InterviewStartRequest(
@@ -378,7 +384,7 @@ def test_mock_provider_supports_all_topics_and_difficulties(
         *TOPIC_LABELS.values(),
         "Spring Boot",
     }
-    assert guidance in questions[0].question_text
+    assert questions[0].question_text == first_question
 
 
 def test_provider_failure_rolls_back_and_hides_internal_error(
